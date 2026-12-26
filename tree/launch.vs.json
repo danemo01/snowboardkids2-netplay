@@ -1,0 +1,13 @@
+{
+  "version": "0.2.1",
+  "defaults": {},
+  "configurations": [
+    {
+      "type": "default",
+      "project": "CMakeLists.txt",
+      "projectTarget": "SnowboardKids2Recompiled.exe",
+      "name": "SnowboardKids2Recompiled.exe",
+      "currentDir": "${workspaceRoot}"
+    }
+  ]
+}

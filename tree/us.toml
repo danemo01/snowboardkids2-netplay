@@ -1,0 +1,400 @@
+# Config file for Snowboard Kids 2 NTSC 1.1 Recompilation.
+[input]
+entrypoint = 0x80000400
+# Paths are relative to the location of this config file.
+# elf_path = "snowboardkids2.elf"
+symbols_file_path = "snowboardkids2-recomp-syms/dump.toml"
+rom_file_path = "snowboardkids2.z64"
+output_func_path = "RecompiledFuncs"
+
+[patches]
+stubs = [
+#    "RdRam_CheckIPL3"
+]
+
+ignored = [
+    "clearCutsceneCommandGridRegion",
+    "renderCutsceneSlotMenu",
+    "renderCutsceneTimelineView",
+    "gspS2DEX_fifoTextStart",
+    "aspMainTextStart"
+]
+
+renamed = [
+]
+
+# nuking osInvalDCache & osInvalICache calls so they don't get recompiled since they're absent from the symbols file
+[[patches.instruction]]
+func = "dmaLoadAndInvalidate"
+vram = 0x8003BCC4
+value = 0x00000000 # nop
+[[patches.instruction]]
+func = "dmaLoadAndInvalidate"
+vram = 0x8003BCB8
+value = 0x00000000 # nop
+
+[[patches.instruction]]
+func = "piDmaHandlerThread"
+vram = 0x8003B708
+value = 0x00000000 # nop
+
+[[patches.instruction]]
+func = "piDmaHandlerThread"
+vram = 0x8003B79C
+value = 0x00000000 # nop
+
+# Read-only audio ownership for own view. Observe sound handles after the blocking
+# receive, before housekeeping, and copy the mixer inputs before dispatch.
+[[patches.hook]]
+func = "queueSoundAtPosition"
+text = "{ extern void sk2_audio_position(uint8_t*, unsigned, unsigned, unsigned); sk2_audio_position(rdram, (unsigned)ctx->r4, (unsigned)ctx->r5, (unsigned)ctx->r16); }"
+
+[[patches.hook]]
+func = "processSpatialAudio"
+before_vram = 0x80056598
+text = "{ extern void sk2_audio_spatial(uint8_t*, unsigned, unsigned); sk2_audio_spatial(rdram, (unsigned)ctx->r19, (unsigned)ctx->r29 - 0x10); }"
+
+[[patches.hook]]
+func = "processSpatialAudio"
+before_vram = 0x80056874
+text = "{ extern void sk2_audio_spatial(uint8_t*, unsigned, unsigned); sk2_audio_spatial(rdram, (unsigned)ctx->r19, (unsigned)ctx->r29 - 0x10); }"
+
+[[patches.hook]]
+func = "playSoundEffectWithPriorityAndVoiceDefaultVolume"
+before_vram = 0x8005851C
+text = "{ extern void sk2_audio_announcement(uint8_t*, unsigned, unsigned, unsigned); sk2_audio_announcement(rdram, (unsigned)ctx->r29 + 0x10, (unsigned)ctx->r16, (unsigned)ctx->r17); }"
+
+[[patches.hook]]
+func = "submitAudioTask"
+text = "{ extern void sk2_audio_prepare(uint8_t*, unsigned); sk2_audio_prepare(rdram, (unsigned)ctx->r4); }"
+
+# Read-only diagnostics for this pinned USA ROM. Hook text runs immediately
+# before the named instruction, including delay slots. No ctx/RAM is changed.
+# Globals bind at the first renderFrame; a cache inventory covers earlier loads.
+[[patches.hook]]
+func = "allocateMemoryNode"
+text = "{ extern void sk2_determinism_hook(uint8_t*, recomp_context*, unsigned, unsigned, unsigned); sk2_determinism_hook(rdram, ctx, 100, 0, 0); }"
+
+[[patches.hook]]
+func = "allocateMemoryNode"
+before_vram = 0x8006A3F4 # Common return: v0 and nodeExists flag are final.
+text = "{ extern void sk2_determinism_hook(uint8_t*, recomp_context*, unsigned, unsigned, unsigned); sk2_determinism_hook(rdram, ctx, 101, 0, 0); }"
+
+[[patches.hook]]
+func = "cleanupUnusedNodes"
+before_vram = 0x8006A490 # Passed refcount, lock and completed-render fence tests.
+text = "{ extern void sk2_determinism_hook(uint8_t*, recomp_context*, unsigned, unsigned, unsigned); sk2_determinism_hook(rdram, ctx, 4, (unsigned)ctx->r3 + 0x20, 0); }"
+
+[[patches.hook]]
+func = "unlockNodeWithInterruptDisable"
+before_vram = 0x8006A508 # Original unlock store, before restoring interrupt mask.
+text = "{ extern void sk2_determinism_hook(uint8_t*, recomp_context*, unsigned, unsigned, unsigned); sk2_determinism_hook(rdram, ctx, 5, (unsigned)ctx->r16, 0); }"
+
+[[patches.hook]]
+func = "scheduleTask"
+before_vram = 0x80069AE4 # Successful result is the fully initialized inline payload.
+text = "{ extern void sk2_determinism_hook(uint8_t*, recomp_context*, unsigned, unsigned, unsigned); sk2_determinism_hook(rdram, ctx, 6, ctx->r2 ? (unsigned)ctx->r2 - 0x28 : 0, 0); }"
+
+[[patches.hook]]
+func = "processActiveTasks"
+before_vram = 0x80069BC4 # Cleanup callback finished; node is about to be unlinked.
+text = "{ extern void sk2_determinism_hook(uint8_t*, recomp_context*, unsigned, unsigned, unsigned); sk2_determinism_hook(rdram, ctx, 10, 0, 0); }"
+
+[[patches.hook]]
+func = "processActiveTasks"
+before_vram = 0x80069C6C # DMA wait -> active, dispatch occurs on the next pass.
+text = "{ extern void sk2_determinism_hook(uint8_t*, recomp_context*, unsigned, unsigned, unsigned); sk2_determinism_hook(rdram, ctx, 7, (unsigned)ctx->r2, (unsigned)ctx->r16); }"
+
+[[patches.hook]]
+func = "processActiveTasks"
+before_vram = 0x80069C90 # DMA cleanup wait -> pending cleanup.
+text = "{ extern void sk2_determinism_hook(uint8_t*, recomp_context*, unsigned, unsigned, unsigned); sk2_determinism_hook(rdram, ctx, 7, (unsigned)ctx->r3, (unsigned)ctx->r2); }"
+
+[[patches.hook]]
+func = "loadCompressedData"
+before_vram = 0x8006A090
+text = "{ extern void sk2_determinism_hook(uint8_t*, recomp_context*, unsigned, unsigned, unsigned); sk2_determinism_hook(rdram, ctx, 7, (unsigned)ctx->r3, (unsigned)ctx->r2); }"
+
+[[patches.hook]]
+func = "loadUncompressedData"
+before_vram = 0x80069F38
+text = "{ extern void sk2_determinism_hook(uint8_t*, recomp_context*, unsigned, unsigned, unsigned); sk2_determinism_hook(rdram, ctx, 7, (unsigned)ctx->r3, (unsigned)ctx->r2); }"
+
+[[patches.hook]]
+func = "loadDataSegment"
+before_vram = 0x8006A164
+text = "{ extern void sk2_determinism_hook(uint8_t*, recomp_context*, unsigned, unsigned, unsigned); sk2_determinism_hook(rdram, ctx, 7, (unsigned)ctx->r3, (unsigned)ctx->r2); }"
+
+[[patches.hook]]
+func = "setCallback"
+text = "{ extern void sk2_determinism_hook(uint8_t*, recomp_context*, unsigned, unsigned, unsigned); sk2_determinism_hook(rdram, ctx, 8, 0, (unsigned)ctx->r4); }"
+
+[[patches.hook]]
+func = "setCallbackWithContinue"
+text = "{ extern void sk2_determinism_hook(uint8_t*, recomp_context*, unsigned, unsigned, unsigned); sk2_determinism_hook(rdram, ctx, 8, 0, (unsigned)ctx->r4); }"
+
+[[patches.hook]]
+func = "initHomingProjectileMovement"
+text = "{ extern void sk2_determinism_hook(uint8_t*, recomp_context*, unsigned, unsigned, unsigned); sk2_determinism_hook(rdram, ctx, 9, (unsigned)ctx->r4 - 0x28, 0); }"
+
+# Raw controller tapes use the original main simulation tick, not renderFrame.
+# Boot is armed after runtime mod/save initialization. Prevalidation and EOF
+# checks happen before the first input queue read and every later input tick.
+# This is also main's checkpoint-restore dispatch (see "Checkpoint restore dispatch" below): sk2_resume_site must
+# run first, because sk2_input_boot aborts a tape session that has already booted.
+[[patches.hook]]
+func = "mainThreadEntrypoint"
+text = "{ extern unsigned sk2_resume_site(uint8_t*, recomp_context*); extern void sk2_input_boot(uint8_t*, recomp_context*); switch (sk2_resume_site(rdram, ctx)) { case 0x8006DB08: goto sk2_resume_8006DB08; case 0x8006DBB0: goto sk2_resume_8006DBB0; default: break; } sk2_input_boot(rdram, ctx); }"
+
+[[patches.hook]]
+func = "processControllerInputs"
+text = "{ extern void sk2_input_prepare(uint8_t*, recomp_context*); sk2_input_prepare(rdram, ctx); }"
+
+[[patches.hook]]
+func = "processControllerInputs"
+before_vram = 0x80039C54 # osRecvMesg result, before original fresh/no-fresh branch.
+text = "{ extern int sk2_input_begin(uint8_t*, recomp_context*); if (!sk2_input_begin(rdram, ctx)) { extern void sk2_input_abort(void); sk2_input_abort(); } }"
+
+[[patches.hook]]
+func = "processControllerInputs"
+before_vram = 0x8003A1D0 # Common epilogue; restore physical pending after derivation.
+text = "{ extern void sk2_input_end(uint8_t*, recomp_context*); sk2_input_end(rdram, ctx); }"
+
+# The complete original main update, including schedulers and render submission.
+# This hook is opt-in at runtime; input_end is not a frame completion boundary.
+[[patches.hook]]
+func = "mainThreadEntrypoint"
+before_vram = 0x8006DBF0
+text = "{ extern void sk2_frame_step_complete(uint8_t*, recomp_context*); sk2_frame_step_complete(rdram, ctx); }"
+
+# Parked-site audit (SK2_SITE_AUDIT_LOG, opt-in at runtime; a no-op otherwise). Each hook runs immediately before
+# a blocking osRecvMesg/osSendMesg jal (or the processControllerInputs call) and stamps its vram into the calling
+# guest's own park record, so the audit can tell indistinguishable parks apart. ctx and RDRAM are not modified.
+# Argument 3 is the call-site vram; argument 4 flags a conditional deep site (parked below the thread entry function).
+
+[[patches.hook]]
+func = "viThreadEntry_00071048"
+before_vram = 0x80070474 # vi: recv viEventQueue (at rest)
+text = "sk2_resume_80070474: { extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x80070474, 0); }"
+
+[[patches.hook]]
+func = "schedThreadEntry_000712B8"
+before_vram = 0x800706E0 # sched: recv schedQueue (at rest)
+text = "sk2_resume_800706E0: { extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x800706E0, 0); }"
+
+[[patches.hook]]
+func = "schedThreadEntry_000712B8"
+before_vram = 0x800708F0 # sched: send SP-done queue (conditional)
+text = "{ extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x800708F0, 0); }"
+
+[[patches.hook]]
+func = "displayThreadEntry_000715B8"
+before_vram = 0x80070A00 # display D1: recv displayQueue (at rest)
+text = "sk2_resume_80070A00: { extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x80070A00, 0); }"
+
+[[patches.hook]]
+func = "displayThreadEntry_000715B8"
+before_vram = 0x80070A40 # display D2: recv displayViFrameQueue (at rest)
+text = "sk2_resume_80070A40: { extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x80070A40, 0); }"
+
+[[patches.hook]]
+func = "displayThreadEntry_000715B8"
+before_vram = 0x80070A58 # display D3: send schedQueue (transient)
+text = "{ extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x80070A58, 0); }"
+
+[[patches.hook]]
+func = "displayThreadEntry_000715B8"
+before_vram = 0x80070A6C # display D4: recv displaySpDoneQueue (transient)
+text = "{ extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x80070A6C, 0); }"
+
+[[patches.hook]]
+func = "displayThreadEntry_000715B8"
+before_vram = 0x80070A80 # display D5: recv dpDoneQueue (transient)
+text = "{ extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x80070A80, 0); }"
+
+[[patches.hook]]
+func = "displayThreadEntry_000715B8"
+before_vram = 0x80070AA4 # display D6: send gfxTask->messageQueue (transient)
+text = "{ extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x80070AA4, 0); }"
+
+[[patches.hook]]
+func = "displayThreadEntry_000715B8"
+before_vram = 0x80070B18 # display D7: recv displayViFrameQueue (at rest)
+text = "sk2_resume_80070B18: { extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x80070B18, 0); }"
+
+[[patches.hook]]
+func = "audioThreadEntry_0007151C"
+before_vram = 0x80070938 # audio: recv audioTaskQueue (at rest)
+text = "sk2_resume_80070938: { extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x80070938, 0); }"
+
+[[patches.hook]]
+func = "audioThreadEntry_0007151C"
+before_vram = 0x8007094C # audio: send schedQueue (transient)
+text = "{ extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x8007094C, 0); }"
+
+[[patches.hook]]
+func = "audioThreadEntry_0007151C"
+before_vram = 0x80070960 # audio: recv audioSpDoneQueue (transient)
+text = "{ extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x80070960, 0); }"
+
+[[patches.hook]]
+func = "audioThreadEntry_0007151C"
+before_vram = 0x80070974 # audio: send task->messageQueue (transient)
+text = "{ extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x80070974, 0); }"
+
+[[patches.hook]]
+func = "controllerServiceThread"
+before_vram = 0x800397F4 # controller: recv gControllerCommandQueue (at rest)
+text = "sk2_resume_800397F4: { extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x800397F4, 0); }"
+
+[[patches.hook]]
+func = "controllerServiceThread"
+before_vram = 0x80039938 # controller: recv gSerialEventQueue (transient)
+text = "{ extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x80039938, 0); }"
+
+[[patches.hook]]
+func = "audioManagerThread"
+before_vram = 0x80071044 # audioManager: recv retraceQueue (at rest)
+text = "sk2_resume_80071044: { extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x80071044, 0); }"
+
+[[patches.hook]]
+func = "audioManagerThread"
+before_vram = 0x80071098 # audioManager: recv taskDoneQueue (transient)
+text = "{ extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x80071098, 0); }"
+
+[[patches.hook]]
+func = "piDmaHandlerThread"
+before_vram = 0x8003B6E8 # pi: recv gDmaMsgQueue (at rest)
+text = "sk2_resume_8003B6E8: { extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x8003B6E8, 0); }"
+
+[[patches.hook]]
+func = "piDmaHandlerThread"
+before_vram = 0x8003B758 # pi: recv gDmaIoMsgQueue (transient)
+text = "{ extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x8003B758, 0); }"
+
+[[patches.hook]]
+func = "piDmaHandlerThread"
+before_vram = 0x8003B7E0 # pi: recv gDmaIoMsgQueue (transient)
+text = "{ extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x8003B7E0, 0); }"
+
+[[patches.hook]]
+func = "audioCommandThreadFunc"
+before_vram = 0x80057648 # audioCommand: recv audioCommandQueue (at rest)
+text = "sk2_resume_80057648: { extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x80057648, 0); }"
+
+[[patches.hook]]
+func = "audioCommandThreadFunc"
+before_vram = 0x80057844 # audioCommand: send audioResultQueue (conditional)
+text = "{ extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x80057844, 0); }"
+
+[[patches.hook]]
+func = "mainThreadEntrypoint"
+before_vram = 0x8006DB08 # main A: recv mainMessageQueue (at rest)
+text = "sk2_resume_8006DB08: { extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x8006DB08, 0); }"
+
+[[patches.hook]]
+func = "mainThreadEntrypoint"
+before_vram = 0x8006DBB0 # main B: call processControllerInputs, which parks in input_boundary (at rest)
+text = "sk2_resume_8006DBB0: { extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x8006DBB0, 0); }"
+
+# Checkpoint restore dispatch (SK2_CHECKPOINT=1, opt-in at runtime). The twelve at-rest stamp hooks above carry a
+# resume label (sk2_resume_<site vram>) directly ahead of the stamp: a restore re-enters each rewound thread's entry
+# function, whose function-start hook jumps to the label of the call site the thread was parked at, so the original
+# osRecvMesg/osSendMesg/processControllerInputs call is re-executed. sk2_resume_site returns 0 on every ordinary thread
+# start (and with checkpointing off), and verifies a restored site against the compiled whitelist. Exactly one
+# dispatch hook per entry function; mainThreadEntrypoint's is merged into its sk2_input_boot hook above.
+
+[[patches.hook]]
+func = "viThreadEntry_00071048"
+text = "{ extern unsigned sk2_resume_site(uint8_t*, recomp_context*); switch (sk2_resume_site(rdram, ctx)) { case 0x80070474: goto sk2_resume_80070474; default: break; } }"
+
+[[patches.hook]]
+func = "schedThreadEntry_000712B8"
+text = "{ extern unsigned sk2_resume_site(uint8_t*, recomp_context*); switch (sk2_resume_site(rdram, ctx)) { case 0x800706E0: goto sk2_resume_800706E0; default: break; } }"
+
+[[patches.hook]]
+func = "displayThreadEntry_000715B8"
+text = "{ extern unsigned sk2_resume_site(uint8_t*, recomp_context*); switch (sk2_resume_site(rdram, ctx)) { case 0x80070A00: goto sk2_resume_80070A00; case 0x80070A40: goto sk2_resume_80070A40; case 0x80070B18: goto sk2_resume_80070B18; default: break; } }"
+
+[[patches.hook]]
+func = "audioThreadEntry_0007151C"
+text = "{ extern unsigned sk2_resume_site(uint8_t*, recomp_context*); switch (sk2_resume_site(rdram, ctx)) { case 0x80070938: goto sk2_resume_80070938; default: break; } }"
+
+[[patches.hook]]
+func = "controllerServiceThread"
+text = "{ extern unsigned sk2_resume_site(uint8_t*, recomp_context*); switch (sk2_resume_site(rdram, ctx)) { case 0x800397F4: goto sk2_resume_800397F4; default: break; } }"
+
+[[patches.hook]]
+func = "audioManagerThread"
+text = "{ extern unsigned sk2_resume_site(uint8_t*, recomp_context*); switch (sk2_resume_site(rdram, ctx)) { case 0x80071044: goto sk2_resume_80071044; default: break; } }"
+
+[[patches.hook]]
+func = "piDmaHandlerThread"
+text = "{ extern unsigned sk2_resume_site(uint8_t*, recomp_context*); switch (sk2_resume_site(rdram, ctx)) { case 0x8003B6E8: goto sk2_resume_8003B6E8; default: break; } }"
+
+[[patches.hook]]
+func = "audioCommandThreadFunc"
+text = "{ extern unsigned sk2_resume_site(uint8_t*, recomp_context*); switch (sk2_resume_site(rdram, ctx)) { case 0x80057648: goto sk2_resume_80057648; default: break; } }"
+
+# Conditional deep sites: each controller handler ends with osSendMesg(&gControllerIoResultQueue, BLOCK) on a
+# capacity-1 queue, and submitAudioTask blocks on audioTaskQueue when it is full.
+
+[[patches.hook]]
+func = "eepromProbe"
+before_vram = 0x8003B1E0 # osSendMesg gControllerIoResultQueue, BLOCK
+text = "{ extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x8003B1E0, 1); }"
+
+[[patches.hook]]
+func = "eepromRead"
+before_vram = 0x8003B310 # osSendMesg gControllerIoResultQueue, BLOCK
+text = "{ extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x8003B310, 1); }"
+
+[[patches.hook]]
+func = "eepromWrite"
+before_vram = 0x8003B468 # osSendMesg gControllerIoResultQueue, BLOCK
+text = "{ extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x8003B468, 1); }"
+
+[[patches.hook]]
+func = "eepromWriteAll"
+before_vram = 0x8003B58C # osSendMesg gControllerIoResultQueue, BLOCK
+text = "{ extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x8003B58C, 1); }"
+
+[[patches.hook]]
+func = "initControllerPack"
+before_vram = 0x8003A264 # osSendMesg gControllerIoResultQueue, BLOCK
+text = "{ extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x8003A264, 1); }"
+
+[[patches.hook]]
+func = "controllerPackReadFile"
+before_vram = 0x8003A4F0 # osSendMesg gControllerIoResultQueue, BLOCK
+text = "{ extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x8003A4F0, 1); }"
+
+[[patches.hook]]
+func = "controllerPackWriteFile"
+before_vram = 0x8003A828 # osSendMesg gControllerIoResultQueue, BLOCK
+text = "{ extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x8003A828, 1); }"
+
+[[patches.hook]]
+func = "controllerPackListFiles"
+before_vram = 0x8003A9B0 # osSendMesg gControllerIoResultQueue, BLOCK
+text = "{ extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x8003A9B0, 1); }"
+
+[[patches.hook]]
+func = "controllerPackDeleteFile"
+before_vram = 0x8003AAA0 # osSendMesg gControllerIoResultQueue, BLOCK
+text = "{ extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x8003AAA0, 1); }"
+
+[[patches.hook]]
+func = "controllerPackDeleteFileFromHeader"
+before_vram = 0x8003AB58 # osSendMesg gControllerIoResultQueue, BLOCK
+text = "{ extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x8003AB58, 1); }"
+
+[[patches.hook]]
+func = "controllerPackReadStatus"
+before_vram = 0x8003AC18 # osSendMesg gControllerIoResultQueue, BLOCK
+text = "{ extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x8003AC18, 1); }"
+
+[[patches.hook]]
+func = "submitAudioTask"
+before_vram = 0x800709A4 # osSendMesg audioTaskQueue, BLOCK
+text = "{ extern void sk2_site_audit_stamp(uint8_t*, recomp_context*, unsigned, unsigned); sk2_site_audit_stamp(rdram, ctx, 0x800709A4, 1); }"

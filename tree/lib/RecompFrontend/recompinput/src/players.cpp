@@ -1,0 +1,402 @@
+#include "recompinput/recompinput.h"
+#include "recompinput/players.h"
+#include "recompinput/profiles.h"
+#include "recompinput/input_events.h"
+#include "ultramodern/ultramodern.hpp"
+#include "composites/ui_assign_players_modal.h"
+#include "config/ui_config_page_controls.h"
+
+#include <atomic>
+
+namespace recompinput {
+
+void Player::button_pressed() {
+    last_button_press_timestamp = ultramodern::time_since_start();
+}
+
+using players_array = std::array<Player, max_num_players_supported>;
+class PlayerArray : public players_array {
+  private:
+    size_t count = 0;
+
+  public:
+    PlayerArray() : players_array{}, count(0) {
+    }
+    PlayerArray(const PlayerArray& other) : players_array(other), count(other.count) {
+    }
+
+    size_t get_count() const {
+        return count;
+    }
+
+    void add_keyboard_player() {
+        if (count < max_num_players_supported) {
+            Player& player = (*this)[count++];
+            player = Player();
+            player.keyboard_enabled = true;
+            player.button_pressed();
+        }
+    }
+
+    void add_controller_player(SDL_GameController* controller) {
+        if (count < max_num_players_supported) {
+            Player& player = (*this)[count++];
+            player = Player();
+            player.controller = controller;
+            player.identity = profiles::get_string_from_controller_guid(profiles::get_guid_from_sdl_controller(controller));
+            player.button_pressed();
+        }
+    }
+
+    bool player_is_assigned(int player_index) const {
+        return player_index >= 0 && player_index < max_num_players_supported && player_index < count;
+    }
+};
+
+static struct {
+    bool single_player_mode = true;
+    bool is_assigning = false;
+    size_t min_players = 1;
+    size_t max_players = 4;
+    size_t game_player_count = 1;
+    bool game_assignment_active = false;
+    PlayerArray players;
+    PlayerArray temp_players;
+
+    PlayerArray& get_player_array(bool temp) {
+        return temp ? temp_players : players;
+    }
+
+    bool queue_close_player_assignment_modal = false;
+} PlayerState;
+
+static std::atomic_size_t pending_game_player_count = 0;
+
+size_t players::get_number_of_assigned_players() {
+    return PlayerState.players.get_count();
+}
+
+size_t players::get_max_number_of_players() {
+    if (PlayerState.single_player_mode) {
+        return 1;
+    }
+    return PlayerState.max_players;
+}
+
+size_t players::get_configured_max_number_of_players() {
+    return PlayerState.max_players;
+}
+
+size_t players::get_assignment_max_number_of_players() {
+    return PlayerState.game_assignment_active ? PlayerState.game_player_count : PlayerState.max_players;
+}
+
+bool players::is_single_player_mode() {
+    return PlayerState.single_player_mode;
+}
+
+void players::set_single_player_mode(bool single_player) {
+    if (!single_player && single_player != PlayerState.single_player_mode) {
+        purge_deferred_controller_profiles();
+    }
+
+    PlayerState.single_player_mode = single_player;
+}
+
+void players::request_game_player_count(size_t player_count) {
+    pending_game_player_count.store(player_count);
+}
+
+void players::apply_pending_game_player_count() {
+    size_t player_count = pending_game_player_count.exchange(0);
+    if (player_count == 0) {
+        return;
+    }
+
+    if (player_count == 1) {
+        PlayerState.game_player_count = 1;
+        PlayerState.game_assignment_active = false;
+        playerassignment::stop();
+        recompui::AssignPlayersModal::close();
+        players::set_single_player_mode(true);
+        return;
+    }
+
+    if (player_count > max_num_players_supported) {
+        return;
+    }
+
+    PlayerState.game_player_count = player_count;
+    PlayerState.game_assignment_active = true;
+    players::set_single_player_mode(false);
+    playerassignment::start();
+    recompui::AssignPlayersModal::open();
+}
+
+void players::set_min_number_of_players(size_t min_players) {
+    assert(min_players >= 1 && min_players <= PlayerState.max_players);
+    PlayerState.min_players = min_players;
+}
+
+void players::set_max_number_of_players(size_t max_players) {
+    assert(max_players >= PlayerState.min_players && max_players <= recompinput::max_num_players_supported);
+    PlayerState.max_players = max_players;
+}
+
+void players::set_player_count_range(size_t min_players, size_t max_players) {
+    assert(min_players >= 1 && max_players <= recompinput::max_num_players_supported && min_players <= max_players);
+    PlayerState.min_players = min_players;
+    PlayerState.max_players = max_players;
+}
+
+const recompinput::Player& players::get_player(int player_index, bool temp_player) {
+    return PlayerState.get_player_array(temp_player)[player_index];
+}
+
+bool players::get_player_is_assigned(int player_index, bool temp_player) {
+    return PlayerState.get_player_array(temp_player).player_is_assigned(player_index);
+}
+
+bool players::has_enough_players_assigned() {
+    return PlayerState.players.get_count() >= PlayerState.min_players;
+}
+
+InputDevice players::get_player_input_device(int player_index, bool temp_player) {
+    auto player_array = PlayerState.get_player_array(temp_player);
+    if (!player_array.player_is_assigned(player_index)) {
+        return InputDevice::COUNT;
+    }
+
+    const auto& assigned_player = player_array[player_index];
+    if (assigned_player.controller != nullptr) {
+        return InputDevice::Controller;
+    } else if (assigned_player.keyboard_enabled) {
+        return InputDevice::Keyboard;
+    } else {
+        return InputDevice::COUNT;
+    }
+}
+
+bool players::player_is_attached(int player_index) {
+    if (PlayerState.single_player_mode) {
+        return true; // every device is read as one: no slot can be missing
+    }
+    if (!PlayerState.players.player_is_assigned(player_index)) {
+        return false;
+    }
+
+    const Player& player = PlayerState.players[player_index];
+    if (player.controller != nullptr) {
+        return SDL_GameControllerGetAttached(player.controller) == SDL_TRUE;
+    }
+    return player.keyboard_enabled;
+}
+
+std::string players::describe_player(int player_index) {
+    if (PlayerState.single_player_mode) {
+        return "all devices (single-player mode)";
+    }
+    if (!PlayerState.players.player_is_assigned(player_index)) {
+        return "unassigned";
+    }
+
+    const Player& player = PlayerState.players[player_index];
+    if (player.controller != nullptr) {
+        const char* name = SDL_GameControllerName(player.controller);
+        return std::string("controller ") + (name != nullptr ? name : "(unnamed)") +
+               (SDL_GameControllerGetAttached(player.controller) == SDL_TRUE ? "" : " (unplugged)");
+    }
+    return player.keyboard_enabled ? "keyboard" : "unassigned";
+}
+
+bool players::rebind_detached_controller(SDL_GameController* fresh) {
+    if (fresh == nullptr) {
+        return false;
+    }
+
+    const std::string identity = profiles::get_string_from_controller_guid(profiles::get_guid_from_sdl_controller(fresh));
+    for (size_t i = 0; i < PlayerState.players.get_count(); i++) {
+        Player& player = PlayerState.players[i];
+        if (player.controller != nullptr && player.controller != fresh && player.identity == identity &&
+            SDL_GameControllerGetAttached(player.controller) == SDL_FALSE) {
+            // The old handle is not closed: the controllers mutex protects the pointer, and nothing else holds it, but SDL has been leaking
+            // removed handles all along and closing one here would be a new place for a use-after-free.
+            player.controller = fresh;
+            return true;
+        }
+    }
+    return false;
+}
+
+// playerassignment start
+
+bool playerassignment::is_active() {
+    return PlayerState.is_assigning;
+}
+
+bool playerassignment::is_game_assignment_active() {
+    return PlayerState.game_assignment_active;
+}
+
+void playerassignment::start(void) {
+    PlayerState.is_assigning = true;
+    PlayerState.temp_players = PlayerArray{};
+}
+
+void playerassignment::stop(void) {
+    PlayerState.is_assigning = false;
+}
+
+void playerassignment::stop_and_close_modal() {
+    playerassignment::stop();
+    PlayerState.queue_close_player_assignment_modal = true;
+}
+
+void playerassignment::apply_player_assignment() {
+    stop();
+
+    PlayerState.players = PlayerState.temp_players;
+    PlayerState.game_assignment_active = false;
+    profiles::clear_player_assignments();
+    for (int i = 0; i < players::get_number_of_assigned_players(); i++) {
+        Player& player = PlayerState.players[i];
+        if (player.controller != nullptr) {
+            profiles::set_assigned_input_device_for_player(i, InputDevice::Controller);
+            int cont_profile_index = profiles::get_controller_profile_index_from_sdl_controller(player.controller);
+            if (cont_profile_index >= 0) {
+                profiles::set_input_profile_for_player(i, cont_profile_index, InputDevice::Controller);
+            }
+        } else {
+            profiles::set_assigned_input_device_for_player(i, InputDevice::Keyboard);
+            profiles::set_input_profile_for_player(i, profiles::get_or_create_mp_keyboard_profile_index(i),
+                                                   InputDevice::Keyboard);
+        }
+    }
+
+    if (recompui::controls_page != nullptr) {
+        recompui::controls_page->force_update();
+    }
+    profiles::save_controls_config();
+}
+
+void playerassignment::commit_player_assignment() {
+    apply_player_assignment();
+    PlayerState.queue_close_player_assignment_modal = true;
+}
+
+void playerassignment::add_keyboard_player() {
+    if (PlayerState.temp_players.get_count() < players::get_assignment_max_number_of_players()) {
+        PlayerState.temp_players.add_keyboard_player();
+    }
+}
+
+bool playerassignment::met_assignment_requirements() {
+    size_t required_players =
+        PlayerState.game_assignment_active ? PlayerState.game_player_count : PlayerState.min_players;
+    return PlayerState.temp_players.get_count() >= required_players;
+}
+
+bool playerassignment::is_player_currently_assigning(int player_index) {
+    return playerassignment::is_active() && player_index == (int) (PlayerState.temp_players.get_count()) &&
+           PlayerState.temp_players.get_count() < players::get_assignment_max_number_of_players();
+}
+
+bool playerassignment::was_keyboard_assigned() {
+    size_t num_temp = PlayerState.temp_players.get_count();
+    if (num_temp == 0) {
+        return false;
+    }
+
+    for (size_t i = 0; i < num_temp; i++) {
+        if (PlayerState.temp_players[i].keyboard_enabled) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+std::chrono::steady_clock::duration playerassignment::get_player_time_since_last_button_press(int player_index) {
+    if (!PlayerState.temp_players.player_is_assigned(player_index)) {
+        return std::chrono::steady_clock::duration::zero();
+    }
+    return ultramodern::time_since_start() - PlayerState.temp_players[player_index].last_button_press_timestamp;
+}
+
+void playerassignment::process_sdl_event(SDL_Event* event) {
+    if (PlayerState.queue_close_player_assignment_modal) {
+        recompui::AssignPlayersModal::close();
+        PlayerState.queue_close_player_assignment_modal = false;
+        if (recompui::controls_page != nullptr) {
+            recompui::controls_page->force_update();
+        }
+        return;
+    }
+
+    if (!playerassignment::is_active()) {
+        return;
+    }
+
+    switch (event->type) {
+        case SDL_EventType::SDL_KEYDOWN: {
+            SDL_KeyboardEvent* keyevent = &event->key;
+
+            switch (keyevent->keysym.scancode) {
+                case SDL_Scancode::SDL_SCANCODE_ESCAPE:
+                    if (!recompui::AssignPlayersModal::is_open_now() &&
+                        playerassignment::met_assignment_requirements()) {
+                        playerassignment::stop();
+                    }
+                    return;
+                case SDL_Scancode::SDL_SCANCODE_RIGHT:
+                case SDL_Scancode::SDL_SCANCODE_LEFT:
+                case SDL_Scancode::SDL_SCANCODE_UP:
+                case SDL_Scancode::SDL_SCANCODE_DOWN:
+                    break;
+                default:
+                    bool add_keyboard_shortcut =
+                        keyevent->repeat == 0 &&
+                        (keyevent->keysym.sym == SDLK_PLUS || keyevent->keysym.sym == SDLK_KP_PLUS ||
+                         (keyevent->keysym.sym == SDLK_EQUALS && (keyevent->keysym.mod & KMOD_SHIFT) != 0));
+                    if (add_keyboard_shortcut) {
+                        playerassignment::add_keyboard_player();
+                    } else if (playerassignment::was_keyboard_assigned()) {
+                        for (size_t i = 0; i < PlayerState.temp_players.get_count(); i++) {
+                            if (PlayerState.temp_players[i].keyboard_enabled &&
+                                PlayerState.temp_players[i].controller == nullptr) {
+                                PlayerState.temp_players[i].button_pressed();
+                            }
+                        }
+                    } else {
+                        playerassignment::add_keyboard_player();
+                    }
+                    break;
+            }
+            break;
+        }
+        case SDL_EventType::SDL_CONTROLLERBUTTONDOWN: {
+            SDL_ControllerButtonEvent* button_event = &event->cbutton;
+            SDL_JoystickID joystick_id = button_event->which;
+            auto controller = recompinput::get_controller_from_joystick_id(joystick_id);
+
+            bool can_be_mapped = controller != nullptr &&
+                                 PlayerState.temp_players.get_count() < players::get_assignment_max_number_of_players();
+            for (size_t i = 0; i < PlayerState.temp_players.get_count(); i++) {
+                if (PlayerState.temp_players[i].controller == controller) {
+                    can_be_mapped = false;
+                    PlayerState.temp_players[i].button_pressed();
+                    break;
+                }
+            }
+
+            if (can_be_mapped) {
+                PlayerState.temp_players.add_controller_player(controller);
+            }
+
+            break;
+        }
+    }
+}
+// player assignment end
+
+} // namespace recompinput
